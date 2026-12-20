@@ -1,0 +1,158 @@
+//==================== QUERY NAME: pBaseUrl ====================
+"https://YOUR-BACKEND-HOST" meta [IsParameterQuery = true, Type = "Text", IsParameterQueryRequired = true]
+
+//==================== QUERY NAME: fnApi ====================
+(path as text, keys as list, labels as list) as table =>
+let
+    Raw  = Json.Document(Web.Contents(pBaseUrl, [RelativePath = path, Headers = [Accept = "application/json"]])),
+    Rows = if Value.Is(Raw, type list) then Raw else {},
+    T    = if List.Count(Rows) = 0 then #table(keys, {}) else Table.FromRecords(Rows),
+    Sel  = Table.SelectColumns(T, keys, MissingField.UseNull),
+    Ren  = Table.RenameColumns(Sel, List.Zip({keys, labels}))
+in
+    Ren
+
+//==================== QUERY NAME: qStatus ====================
+let
+    Raw = Json.Document(Web.Contents(pBaseUrl, [RelativePath = "status", Headers = [Accept = "application/json"]])),
+    T   = Record.ToTable(Raw),
+    Out = Table.TransformColumns(Table.RenameColumns(T, {"Name", "Key"}), {"Value", each Text.From(_), type text})
+in
+    Out
+
+//==================== QUERY NAME: qExcelRefresh ====================
+let
+    Out = #table(type table [#"Excel Refresh (UTC)" = text], {DateTimeZone.ToText(DateTimeZone.UtcNow(), "yyyy-MM-dd HH:mm:ss")})
+in
+    Out
+
+//==================== QUERY NAME: qCompetitions ====================
+let
+    Out = fnApi("competitions", {"competition", "country"}, {"Competition", "Country"})
+in
+    Out
+
+//==================== QUERY NAME: qTeams ====================
+let
+    Out = fnApi("teams", {"team", "country"}, {"Team", "Country"})
+in
+    Out
+
+//==================== QUERY NAME: qReferees ====================
+let
+    Out = fnApi("referees", {"referee", "matches", "avg_bookings_per_match", "avg_yellow", "avg_red", "league_avg_bookings", "ratio_to_league_raw", "note"}, {"Referee", "Matches", "Avg Bookings / Match", "Avg Yellow", "Avg Red", "League Avg", "Ratio to League (raw)", "Note"})
+in
+    Out
+
+//==================== QUERY NAME: qManualSync ====================
+let
+    Src     = Excel.CurrentWorkbook(){[Name = "tblManualInput"]}[Content],
+    ClientId = Excel.CurrentWorkbook(){[Name = "ClientId"]}[Content]{0}[Column1],
+    fnTxt   = (v) => if v = null or v = "" then null
+                     else if Value.Is(v, type time) then Time.ToText(v, "HH:mm")
+                     else if Value.Is(v, type datetime) then (if DateTime.Time(v) = #time(0,0,0) then DateTime.ToText(v, "yyyy-MM-dd") else DateTime.ToText(v, "HH:mm"))
+                     else if Value.Is(v, type date) then Date.ToText(v, "yyyy-MM-dd")
+                     else Text.From(v),
+    Live    = Table.SelectRows(Src, each [Home Team] <> null or [Away Team] <> null or [Competition] <> null or [Match Date] <> null),
+    Recs    = List.Transform(Table.ToRecords(Live), each [row = _[#"#"], match_date = fnTxt(_[Match Date]), competition = fnTxt(_[Competition]),
+                     home = fnTxt(_[Home Team]), away = fnTxt(_[Away Team]), kickoff = fnTxt(_[#"Kickoff (HH:MM)"]), fixture_id = fnTxt(_[#"Fixture ID (optional)"])]),
+    Body    = Json.FromValue([client_id = ClientId, rows = Recs]),
+    Resp    = Json.Document(Web.Contents(pBaseUrl, [RelativePath = "fixtures/manual/sync", Headers = [#"Content-Type" = "application/json"], Content = Body]))[results],
+    T       = if List.Count(Resp) = 0 then #table({"row","submission","processing","home_resolved","away_resolved","message","fixture_id"}, {}) else Table.FromRecords(Resp),
+    Sel     = Table.SelectColumns(T, {"row","submission","processing","home_resolved","away_resolved","message","fixture_id"}, MissingField.UseNull),
+    Out     = Table.RenameColumns(Sel, {"row","#"},{"submission","Submission Status"},{"processing","Processing Status"},{"home_resolved","Home Identified As"},
+                                        {"away_resolved","Away Identified As"},{"message","Message"},{"fixture_id","Fixture ID"})
+in
+    Out
+
+//==================== QUERY NAME: qDailyFixtures ====================
+let
+    Out = fnApi("fixtures/today", {"fixture_id", "match_date", "kickoff", "competition", "home", "away", "source", "status", "state", "message", "retrieved_at"}, {"Fixture ID", "Match Date", "Kickoff", "Competition", "Home Team", "Away Team", "Source", "Provider Status", "Processing State", "Message", "Retrieved At"})
+in
+    Out
+
+//==================== QUERY NAME: qDashboard ====================
+let
+    SyncRows = Table.RowCount(qManualSync),
+    Out = if SyncRows >= 0 then fnApi("dashboard", {"fixture_id", "match_date", "kickoff", "competition", "home", "away", "source", "exp_2h_goals", "p_2h_ge1", "p_2h_ge2", "p_2h_ge3", "p_home_win", "p_away_win", "exp_home_goals", "exp_away_goals", "p_home_ge1", "p_home_ge2", "p_home_ge3", "p_away_ge1", "p_away_ge2", "p_away_ge3", "exp_home_bookings", "exp_away_bookings", "p_home_bk_ge1", "p_home_bk_eq2", "p_home_bk_eq3", "p_home_bk_ge4", "p_away_bk_ge1", "p_away_bk_eq2", "p_away_bk_eq3", "p_away_bk_ge4", "exp_total_goals", "p_over_0_5", "p_over_1_5", "p_over_2_5", "p_over_3_5", "p_over_4_5", "p_under_0_5", "p_under_1_5", "p_under_2_5", "p_under_3_5", "p_under_4_5", "p_0_0", "p_btts_yes", "p_btts_no", "model_confidence", "confidence_label", "data_quality", "status", "refreshed_at"}, {"Fixture ID", "Match Date", "Kickoff", "Competition", "Home Team", "Away Team", "Source", "Exp 2H Goals", "2H Goals ≥1", "2H Goals ≥2", "2H Goals ≥3", "Home Win", "Away Win", "Exp Home Goals (xG model)", "Exp Away Goals (xG model)", "Home Scores ≥1", "Home Scores ≥2", "Home Scores ≥3", "Away Scores ≥1", "Away Scores ≥2", "Away Scores ≥3", "Exp Home Bookings", "Exp Away Bookings", "Home Bookings ≥1", "Home Bookings =2", "Home Bookings =3", "Home Bookings ≥4", "Away Bookings ≥1", "Away Bookings =2", "Away Bookings =3", "Away Bookings ≥4", "Exp Total Goals", "Over 0.5", "Over 1.5", "Over 2.5", "Over 3.5", "Over 4.5", "Under 0.5", "Under 1.5", "Under 2.5", "Under 3.5", "Under 4.5", "Barren Draw 0-0", "BTTS Yes", "BTTS No", "Model Confidence (0-100)", "Confidence", "Data Quality", "Status", "Prediction Timestamp"}) else null
+in
+    Out
+
+//==================== QUERY NAME: qRawData ====================
+let
+    Out = fnApi("raw-data", {"date", "competition", "home", "away", "hg", "ag", "hg_ht", "ag_ht", "xg_h", "xg_a", "yellow_h", "yellow_a", "red_h", "red_a", "source", "retrieved_at"}, {"Date", "Competition", "Home", "Away", "FT Home", "FT Away", "HT Home", "HT Away", "xG Home", "xG Away", "Yellow Home", "Yellow Away", "Red Home", "Red Away", "Source", "Retrieved At"})
+in
+    Out
+
+//==================== QUERY NAME: qDataQuality ====================
+let
+    Out = fnApi("data-quality", {"fixture_id", "match", "source", "state", "data_quality", "flags", "last_n_home", "last_n_away", "message"}, {"Fixture ID", "Match", "Source", "State", "Data Quality", "Flags", "Last-N Home", "Last-N Away", "Message"})
+in
+    Out
+
+//==================== QUERY NAME: qTeamAnalysis ====================
+let
+    Out = fnApi("team-analysis", {"fixture_id", "side", "team", "last_n", "sample_flag", "avg_scored", "avg_conceded", "avg_2h_scored", "avg_xg", "avg_xga", "avg_bookings", "clean_sheet_rate", "btts_rate", "scoring_rate", "venue_matches", "venue_avg_scored", "venue_avg_conceded", "form_last5_pts"}, {"Fixture ID", "Side", "Team", "Matches (last 10)", "Sample Flag", "Avg Scored", "Avg Conceded", "Avg 2H Scored", "Avg xG", "Avg xGA", "Avg Bookings", "Clean Sheet Rate", "BTTS Rate", "Scoring Rate", "Venue Matches", "Venue Avg Scored", "Venue Avg Conceded", "Last-5 Points"})
+in
+    Out
+
+//==================== QUERY NAME: qLastTen ====================
+let
+    Out = fnApi("last-ten", {"fixture_id", "team", "date", "opponent", "venue", "gf", "ga", "ht_for", "ht_against", "for_2h", "xg", "xga", "shots", "sot", "corners", "yellow", "red", "clean_sheet", "btts"}, {"Fixture ID", "Team", "Date", "Opponent", "H/A", "GF", "GA", "HT For", "HT Against", "2H For", "xG", "xGA", "Shots", "SoT", "Corners", "Yellow", "Red", "Clean Sheet", "BTTS"})
+in
+    Out
+
+//==================== QUERY NAME: qHeadToHead ====================
+let
+    Out = fnApi("head-to-head", {"fixture_id", "home", "away", "meetings", "avg_total_goals", "btts_rate", "zero_zero_rate", "second_half_scoring_rate", "avg_bookings_total", "home_team_win_rate_at_home", "last_result", "most_recent", "relevance", "note"}, {"Fixture ID", "Home", "Away", "Meetings", "Avg Total Goals", "BTTS Rate", "0-0 Rate", "2H Scoring Rate", "Avg Bookings (both teams)", "Home Team Win Rate (at home)", "Last Result", "Most Recent", "Statistical Relevance", "Note"})
+in
+    Out
+
+//==================== QUERY NAME: qAvailability ====================
+let
+    Out = fnApi("availability", {"fixture_id", "team", "player", "status", "verified", "expected_return", "source", "last_update"}, {"Fixture ID", "Team", "Player", "Status", "Verification", "Expected Return", "Source", "Last Update"})
+in
+    Out
+
+//==================== QUERY NAME: qModelEngine ====================
+let
+    Out = fnApi("model-engine", {"fixture_id", "home", "away", "model_version", "seed", "n_sims", "lambda_home", "lambda_away", "rho", "fit_matches", "fit_n_eff", "prior_sd", "half_life_days", "h2h_n", "h2h_multiplier", "bookings_mu_home", "bookings_mu_away", "bookings_alpha", "sd_log_lambda", "consistency_ok", "max_z_mc_vs_analytic", "flags", "assumptions"}, {"Fixture ID", "Home", "Away", "Model Version", "Seed", "Simulations", "λ Home", "λ Away", "Dixon-Coles ρ", "Fit Matches", "Effective N", "Prior SD", "Half-life (d)", "H2H Meetings", "H2H Multiplier", "Bookings μ Home", "Bookings μ Away", "NB α", "SD log λ", "Consistency OK", "Max |z| MC vs analytic", "Flags", "Statistical Assumptions"})
+in
+    Out
+
+//==================== QUERY NAME: qScorelines ====================
+let
+    Out = fnApi("scorelines", {"fixture_id", "match", "home_goals", "away_goals", "probability"}, {"Fixture ID", "Match", "Home Goals", "Away Goals", "Probability"})
+in
+    Out
+
+//==================== QUERY NAME: qPredictions ====================
+let
+    Out = fnApi("predictions", {"fixture_id", "home", "away", "category", "market", "kind", "value", "ci_low", "ci_high", "sim_se", "model_version", "timestamp"}, {"Fixture ID", "Home", "Away", "Category", "Market", "Kind", "Value", "90% Low", "90% High", "Sim SE", "Model Version", "Timestamp"})
+in
+    Out
+
+//==================== QUERY NAME: qValidation ====================
+let
+    Out = fnApi("validation", {"scope", "group", "n", "brier", "log_loss", "calibration_error", "base_rate", "brier_skill_vs_ref"}, {"Scope", "Group", "Sample Size", "Brier", "Log Loss", "Calibration Error", "Base Rate", "Brier Skill vs Base Rate"})
+in
+    Out
+
+//==================== QUERY NAME: qCalibration ====================
+let
+    Out = fnApi("validation/calibration", {"bin", "n", "mean_forecast", "observed", "ci_low", "ci_high"}, {"Bin", "n", "Mean Forecast", "Observed Frequency", "CI Low", "CI High"})
+in
+    Out
+
+//==================== QUERY NAME: qMultiTest ====================
+let
+    Out = fnApi("validation/multiple-testing", {"variants_tested", "bonferroni_p_threshold_at_0_05", "note"}, {"Variants Tested", "Bonferroni p Threshold", "Note"})
+in
+    Out
+
+//==================== QUERY NAME: qRegister ====================
+let
+    Out = fnApi("register", {"prediction_id", "fixture_id", "match_date", "competition", "home", "away", "source", "category", "market", "forecast_probability", "raw_probability", "timestamp", "actual", "model_version", "data_quality", "run_id", "brier_term"}, {"Prediction ID", "Fixture ID", "Match Date", "Competition", "Home", "Away", "Source", "Category", "Market", "Forecast Probability", "Raw Model Probability", "Forecast Timestamp", "Actual (1/0)", "Model Version", "Data Quality", "Run ID", "Brier Term"})
+in
+    Out
+

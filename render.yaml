@@ -1,0 +1,18 @@
+# Render Blueprint: free web service. Database is external (Render's free Postgres expires after 30 days).
+services:
+  - type: web
+    name: footballiq
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - {key: PYTHON_VERSION, value: "3.12.7"}
+      - {key: RUN_SCHEDULER, value: "1"}
+      - {key: APP_TIMEZONE, value: "Africa/Lagos"}
+      - {key: N_SIMS, value: "20000"}
+      - {key: DATABASE_URL, sync: false}
+      - {key: API_KEY_SHA256, sync: false}
+      - {key: FOOTBALL_DATA_ORG_KEY, sync: false}

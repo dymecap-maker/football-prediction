@@ -1,0 +1,32 @@
+# TLS: put Caddy (below) in front. Replace api.example.com with your domain; Caddy obtains certificates automatically.
+services:
+  db:
+    image: postgres:16
+    restart: always
+    environment:
+      POSTGRES_DB: footballiq
+      POSTGRES_USER: footballiq
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes: [pgdata:/var/lib/postgresql/data, ./schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro]
+  api:
+    build: {context: .., dockerfile: deploy/Dockerfile}
+    restart: always
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg2://footballiq:${DB_PASSWORD}@db:5432/footballiq
+    depends_on: [db]
+  scheduler:
+    build: {context: .., dockerfile: deploy/Dockerfile}
+    restart: always
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg2://footballiq:${DB_PASSWORD}@db:5432/footballiq
+    command: ["python", "-m", "app.scheduler"]
+    depends_on: [db]
+  caddy:
+    image: caddy:2
+    restart: always
+    ports: ["80:80", "443:443"]
+    volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, caddy_data:/data]
+    depends_on: [api]
+volumes: {pgdata: {}, caddy_data: {}}
