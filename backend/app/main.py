@@ -90,6 +90,9 @@ def status(s=Depends(db)):
             "last_fixture_fetch": (st.get("last_fixture_fetch") or {}).get("ts"),
             "last_historical_update": _iso(newest_match), "last_availability_update": _iso(newest_av),
             "last_prediction_run": _iso(last_run), "last_settlement": (st.get("last_settlement") or {}).get("ts"),
+            "history_load": (st.get("bootstrap") or {}).get("value", "NOT STARTED"),
+            "matches_stored": s.scalar(select(func.count(Match.id))),
+            "competitions_loaded": s.scalar(select(func.count(Competition.id))),
             "timezone": get_settings().timezone, "n_sims": get_settings().n_sims,
             **{f"cfg_{k}": v for k, v in _cfg().items()}}
 
