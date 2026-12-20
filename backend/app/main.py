@@ -141,6 +141,19 @@ class ManualSync(BaseModel):
     rows: list[ManualRow]
 
 
+@app.get("/fixtures/manual/sync-get", dependencies=auth)
+def manual_sync_get(client_id: str, payload: str = "[]", s=Depends(db)):
+    """Same as POST /fixtures/manual/sync. Excel Power Query only allows POST when anonymous, so it sends the rows
+    as a JSON text in the query string instead (over HTTPS, behind the key)."""
+    import json
+    try:
+        rows = json.loads(payload)
+        body = ManualSync(client_id=client_id, rows=[ManualRow(**r) for r in rows])
+    except Exception as e:
+        raise HTTPException(422, f"bad payload: {type(e).__name__}")
+    return manual_sync(body, s)
+
+
 @app.post("/fixtures/manual/sync", dependencies=auth)
 def manual_sync(body: ManualSync, s=Depends(db)):
     """Processes accepted fixtures synchronously (same pipeline as AUTO) so the dashboard query that follows in
