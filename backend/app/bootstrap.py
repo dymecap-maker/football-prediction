@@ -49,7 +49,11 @@ def run(session, fetch=default_fetch, seasons=SEASONS):
             except Exception as e:
                 report[f"{name} {se}"] = f"download error: {type(e).__name__}"; continue
             if txt:
-                got += load_football_data_csv(session, txt, name, country, se)["new"]
+                try:
+                    got += load_football_data_csv(session, txt, name, country, se)["new"]
+                except Exception as e:      # one bad file must not stop the rest of the load
+                    session.rollback()
+                    report[f"{name} {se}"] = f"load error: {type(e).__name__}: {str(e)[:120]}"
             else:
                 report[f"{name} {se}"] = "not available"
         report[name] = f"{got} new matches"
@@ -60,7 +64,10 @@ def run(session, fetch=default_fetch, seasons=SEASONS):
         txt = fetch(f"{BASE}/new/USA.csv")
         report[name] = f"{load_football_data_csv(session, txt, name, country)['new']} new matches (results only)" if txt else "not available"
     except Exception as e:
-        report[name] = f"download error: {type(e).__name__}"
+        session.rollback()
+        report[name] = f"error: {type(e).__name__}: {str(e)[:120]}"
+    from .aliases import apply_aliases
+    report["aliases_added"] = apply_aliases(session)
     audit(session, "bootstrap", report)
     set_status(session, "bootstrap", "DONE " + utcnow().isoformat()); session.commit()
     return report

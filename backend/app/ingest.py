@@ -38,11 +38,13 @@ def get_or_create_team(session, raw, country=None):
 
 
 def _resolve_or_create(session, raw, country=None):
-    r = resolve_team(session, raw)
-    if r["status"] == "RESOLVED":
-        return r["team_id"]
-    if r["status"] == "AMBIGUOUS":
-        raise ValueError(f"ambiguous team '{raw}': {r['candidates']} - add an alias explicitly")
+    """Bulk history comes from ONE consistently-spelled source, so only an exact normalised alias match is
+    accepted; anything else is a new team. Fuzzy matching is reserved for names a person types by hand."""
+    from sqlalchemy import select as _sel
+    from .db import TeamAlias
+    ids = {r for r in session.scalars(_sel(TeamAlias.team_id).where(TeamAlias.alias_norm == norm(raw)))}
+    if len(ids) >= 1:
+        return sorted(ids)[0]
     return add_team(session, raw.strip(), country=country).id
 
 
