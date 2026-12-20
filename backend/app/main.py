@@ -526,3 +526,94 @@ def admin_alias(body: AliasBody, s=Depends(db)):
         raise HTTPException(422, f"team '{body.team}' not uniquely identified: {r['candidates']}")
     add_alias(s, r["team_id"], body.alias); s.commit()
     return {"team": r["name"], "alias_added": body.alias}
+
+
+# ---------------- point-and-click team matching page (browser, key required) ----------------
+import html as _html  # noqa: E402
+from difflib import SequenceMatcher as _SM  # noqa: E402
+from urllib.parse import quote as _q  # noqa: E402
+
+from fastapi.responses import HTMLResponse, RedirectResponse  # noqa: E402
+
+
+def _similarity(names, cand_norm):
+    from .teams import norm
+    best = 0.0
+    ct = set(cand_norm.split())
+    for n in names:
+        nn = norm(n)
+        if not nn or not cand_norm:
+            continue
+        t = set(nn.split())
+        score = _SM(None, nn, cand_norm).ratio()
+        if t and ct and (t <= ct or ct <= t):
+            score = max(score, 0.9)
+        best = max(best, score)
+    return best
+
+
+def _candidates(s, names, comp_name, k=6):
+    from .db import Team
+    from .teams import norm
+    cn = {c.id: c.name for c in s.scalars(select(Competition))}
+    last = {}
+    for m in s.execute(select(Match.home_team_id, Match.competition_id, func.max(Match.date)).group_by(Match.home_team_id, Match.competition_id)):
+        if m[0] not in last or m[2] > last[m[0]][1]:
+            last[m[0]] = (cn.get(m[1], "?"), m[2])
+    scored = []
+    for t in s.scalars(select(Team)):
+        sc = _similarity(names, norm(t.name))
+        if sc >= 0.55:
+            scored.append((sc + (0.05 if last.get(t.id, ("",))[0] == comp_name else 0), t))
+    scored.sort(key=lambda x: -x[0])
+    return [(t.id, t.name, last.get(t.id, ("no matches",))[0]) for _, t in scored[:k]]
+
+
+@app.get("/admin/fix", dependencies=auth, response_class=HTMLResponse)
+def admin_fix(s=Depends(db)):
+    from .db import AuditLog
+    seen, blocks = set(), []
+    q = select(AuditLog).where(AuditLog.event == "fixture_skipped_unmatched_team").order_by(AuditLog.id.desc()).limit(80)
+    for a in s.scalars(q):
+        d = a.detail or {}
+        key = (tuple(d.get("home", [])), tuple(d.get("away", [])))
+        if key in seen:
+            continue
+        seen.add(key)
+        for side, names in (("home", d.get("home", [])), ("away", d.get("away", []))):
+            if not names or any(resolve_team(s, n)["status"] == "RESOLVED" for n in names):
+                continue
+            opts = "".join(
+                f'<a class="b" href="/admin/alias-go?team_id={tid}&names={_q("|".join(names))}">{_html.escape(nm)} <small>({_html.escape(c)})</small></a>'
+                for tid, nm, c in _candidates(s, names, d.get("competition", "")))
+            blocks.append(f'<div class="c"><b>{_html.escape(names[0])}</b> <small>({_html.escape(d.get("competition", ""))}, {side} team)</small><br>'
+                          f'Which team in our history is this?<br>{opts or "<i>No similar team found.</i>"}'
+                          f'<a class="n" href="/admin/team-new?name={_q(names[0])}&names={_q("|".join(names))}">None of these: it has no history</a></div>')
+    body = "".join(blocks) or "<p><b>Nothing left to fix.</b></p>"
+    return HTMLResponse(f"""<html><head><meta name=viewport content="width=device-width"><style>
+body{{font-family:sans-serif;max-width:760px;margin:20px auto;padding:0 12px}} .c{{border:1px solid #ccc;border-radius:8px;padding:12px;margin:12px 0}}
+.b{{display:inline-block;margin:6px 6px 0 0;padding:8px 12px;background:#1f2a44;color:#fff;border-radius:6px;text-decoration:none}}
+.n{{display:block;margin-top:10px;color:#9c0006;font-size:14px}} small{{opacity:.7}}</style></head><body>
+<h2>Match team names</h2><p>Click the team that is the same club. Only click when you are sure. Pick "None of these" for a club with no history (its forecast then shows DATA INSUFFICIENT).</p>
+{body}<p><a href="/admin/run/fixtures">Re-run today's fixtures</a> &nbsp; <a href="/dashboard">Dashboard</a></p></body></html>""")
+
+
+@app.get("/admin/alias-go", dependencies=auth)
+def admin_alias_go(team_id: int, names: str, s=Depends(db)):
+    from .db import Team
+    from .teams import add_alias
+    if s.get(Team, team_id) is None:
+        raise HTTPException(404, "unknown team")
+    for n in [x for x in names.split("|") if x.strip()]:
+        add_alias(s, team_id, n)
+    s.commit()
+    return RedirectResponse("/admin/fix", status_code=303)
+
+
+@app.get("/admin/team-new", dependencies=auth)
+def admin_team_new(name: str, names: str, s=Depends(db)):
+    from .teams import add_team
+    r = resolve_team(s, name)
+    if r["status"] != "RESOLVED":
+        add_team(s, name, aliases=[x for x in names.split("|") if x.strip()]); s.commit()
+    return RedirectResponse("/admin/fix", status_code=303)
