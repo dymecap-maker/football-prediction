@@ -32,9 +32,11 @@ def _startup():
         sch.add_job(lambda: _guard(jobs.fetch_daily_fixtures), "cron", hour="5,9,13,17", minute=0, max_instances=1, id="fixtures")
         sch.add_job(lambda: _guard(jobs.reprocess_today), "cron", minute=30, max_instances=1, id="reprocess")
         sch.add_job(lambda: _guard(jobs.settle), "cron", hour="*/3", minute=10, max_instances=1, id="settle")
+        sch.add_job(lambda: _guard(jobs.ingest_results_free), "cron", hour="*/2", minute=45, max_instances=1, id="results")
         from datetime import datetime, timedelta
         soon = datetime.now() + timedelta(seconds=90)    # free hosts restart/sleep: catch up right after every start
         sch.add_job(lambda: _guard(jobs.fetch_daily_fixtures), "date", run_date=soon, id="catchup_fixtures")
+        sch.add_job(lambda: _guard(jobs.ingest_results_free), "date", run_date=soon + timedelta(seconds=60), id="catchup_results")
         sch.add_job(lambda: _guard(jobs.settle), "date", run_date=soon + timedelta(seconds=120), id="catchup_settle")
         sch.start()
 
@@ -510,7 +512,8 @@ def admin_bootstrap():
 @app.api_route("/admin/run/{job}", methods=["GET", "POST"], dependencies=auth)
 def admin_run(job: str):
     from . import jobs
-    fn = {"fixtures": jobs.fetch_daily_fixtures, "reprocess": jobs.reprocess_today, "settle": jobs.settle}.get(job)
+    fn = {"fixtures": jobs.fetch_daily_fixtures, "reprocess": jobs.reprocess_today, "settle": jobs.settle,
+          "results": jobs.ingest_results_free}.get(job)
     if fn is None:
         raise HTTPException(404, "unknown job")
     try:

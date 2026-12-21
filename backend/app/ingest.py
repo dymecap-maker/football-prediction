@@ -64,6 +64,9 @@ def load_football_data_csv(session, text: str, competition_name: str, country=No
     # one query up front instead of one per CSV row (the per-row check was very slow on a remote free database)
     seen = {(m_d.date(), m_h, m_a) for m_d, m_h, m_a in session.execute(
         select(Match.date, Match.home_team_id, Match.away_team_id).where(Match.competition_id == comp.id))}
+    fill = {(m_d.date(), m_h, m_a): m_id for m_id, m_d, m_h, m_a in session.execute(
+        select(Match.id, Match.date, Match.home_team_id, Match.away_team_id).where(
+            Match.competition_id == comp.id, Match.source == "football-data.org", Match.yellow_h.is_(None)))}
     for row in csv.DictReader(io.StringIO(text.lstrip("\ufeff"))):
         if "HomeTeam" not in row and "Home" in row:      # football-data.co.uk "new" layout (MLS etc.): FT only
             row = {"Date": row.get("Date"), "HomeTeam": row.get("Home"), "AwayTeam": row.get("Away"),
@@ -81,6 +84,14 @@ def load_football_data_csv(session, text: str, competition_name: str, country=No
             n_skip += 1; continue
         h = get_or_create_team(session, row["HomeTeam"], country); a = get_or_create_team(session, row["AwayTeam"], country)
         if (d.date(), h, a) in seen:
+            fid = fill.pop((d.date(), h, a), None)       # result came first from the live feed: add the cards / HT / referee
+            if fid is not None and _int(row.get("HY")) is not None:
+                m = session.get(Match, fid)
+                for col, key in (("hg_ht", "HTHG"), ("ag_ht", "HTAG"), ("shots_h", "HS"), ("shots_a", "AS"), ("sot_h", "HST"),
+                                 ("sot_a", "AST"), ("corners_h", "HC"), ("corners_a", "AC"), ("yellow_h", "HY"), ("yellow_a", "AY"),
+                                 ("red_h", "HR"), ("red_a", "AR")):
+                    if getattr(m, col) is None: setattr(m, col, _int(row.get(key)))
+                if m.referee_id is None: m.referee_id = _referee(session, row.get("Referee"))
             n_skip += 1; continue
         seen.add((d.date(), h, a))
         session.add(Match(source="football-data", competition_id=comp.id, season=season, date=d,

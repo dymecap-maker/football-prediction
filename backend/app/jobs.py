@@ -122,3 +122,37 @@ def settle():
         return settle_predictions(s)
     finally:
         s.close()
+
+
+def ingest_results_free():
+    """Store FINISHED scores from the free football-data.org feed (yesterday + today), then settle forecasts.
+    Score + half-time only (no cards on the free tier): goal markets settle now; card markets settle when the
+    football-data.co.uk file later supplies the cards (ingest fills them in)."""
+    from datetime import datetime as _dt, timedelta, timezone as _tz
+    from .db import Match
+    from .providers import football_data_org as fdo
+    s = get_session()
+    try:
+        today = local_today()
+        comps = {(c.provider_ids or {}).get("football_data_org"): c for c in s.scalars(select(Competition))}
+        added = skipped = 0
+        for p in fdo.fetch_matches(s, (today - timedelta(days=2)).isoformat(), today.isoformat()):
+            sc = p.get("score") or {}
+            if p["status"] != "FT" or sc.get("hg") is None or sc.get("ag") is None or sc.get("duration") not in (None, "REGULAR"):
+                continue
+            comp = comps.get(p["competition_code"])
+            h, a = _resolve_any(s, p["home_names"]), _resolve_any(s, p["away_names"])
+            if comp is None or h is None or a is None:
+                skipped += 1; continue
+            k = p["kickoff_utc"]; d = _dt(k.year, k.month, k.day, tzinfo=_tz.utc)
+            if s.scalar(select(Match.id).where(Match.competition_id == comp.id, Match.home_team_id == h, Match.away_team_id == a,
+                                               Match.date >= d - timedelta(days=1), Match.date <= d + timedelta(days=1))):
+                continue
+            s.add(Match(source="football-data.org", competition_id=comp.id, season=None, date=d, home_team_id=h, away_team_id=a,
+                        status="FT", is_friendly=False, hg=sc["hg"], ag=sc["ag"], hg_ht=sc.get("hg_ht"), ag_ht=sc.get("ag_ht")))
+            added += 1
+        s.commit()
+        settled = settle_predictions(s)
+        return {"results_added": added, "skipped": skipped, "forecast_rows_settled": settled}
+    finally:
+        s.close()
