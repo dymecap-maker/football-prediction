@@ -57,7 +57,7 @@ def _referee(session, name):
     return r.id
 
 
-def load_football_data_csv(session, text: str, competition_name: str, country=None, season=None):
+def load_football_data_csv(session, text: str, competition_name: str, country=None, season=None, min_date=None):
     """Parse a football-data.co.uk CSV export. Rows without a final score are skipped (never filled)."""
     comp = get_or_create_competition(session, competition_name, country)
     n_new = n_skip = 0
@@ -74,7 +74,7 @@ def load_football_data_csv(session, text: str, competition_name: str, country=No
                 d = datetime.strptime(ds, fmt).replace(tzinfo=timezone.utc); break
             except ValueError:
                 d = None
-        if d is None:
+        if d is None or (min_date is not None and d < min_date):
             n_skip += 1; continue
         h = get_or_create_team(session, row["HomeTeam"], country); a = get_or_create_team(session, row["AwayTeam"], country)
         if session.scalar(select(Match.id).where(Match.competition_id == comp.id, Match.date == d,

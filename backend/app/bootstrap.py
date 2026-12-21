@@ -1,5 +1,7 @@
 """One-time (and repeatable) loader: creates competitions and loads free football-data.co.uk history.
 Idempotent: matches already stored are skipped. Network access goes through `fetch` so it can be tested offline."""
+from datetime import datetime, timezone
+
 import httpx
 
 from .db import Competition, audit, set_status, utcnow
@@ -24,8 +26,41 @@ LEAGUES = [
     ("P1", "Primeira Liga", "Portugal", "PPL", ["Liga Portugal"]),
     ("T1", "Super Lig", "Turkey", None, ["Turkish Super Lig"]),
     ("G1", "Greek Super League", "Greece", None, []),
+    ("E2", "League One", "England", None, ["EFL League One"]),
+    ("E3", "League Two", "England", None, ["EFL League Two"]),
+    ("EC", "National League", "England", None, ["Vanarama National League", "Conference"]),
+    ("SC1", "Scottish Championship", "Scotland", None, []),
+    ("SC2", "Scottish League One", "Scotland", None, []),
+    ("SC3", "Scottish League Two", "Scotland", None, []),
 ]
-MLS = ("USA", "MLS", "USA", None, ["Major League Soccer"])
+# "new layout" files: ONE file per country, all seasons, results only (no cards / half-time / referee).
+# (file code, name, country, aliases)
+EXTRA = [
+    ("USA", "MLS", "USA", ["Major League Soccer"]),
+    ("AUT", "Austrian Bundesliga", "Austria", ["Austria Bundesliga"]),
+    ("SWZ", "Swiss Super League", "Switzerland", ["Super League Switzerland"]),
+    ("DNK", "Danish Superliga", "Denmark", ["Superliga"]),
+    ("NOR", "Eliteserien", "Norway", ["Norwegian Eliteserien"]),
+    ("SWE", "Allsvenskan", "Sweden", []),
+    ("POL", "Ekstraklasa", "Poland", ["Polish Ekstraklasa"]),
+    ("ROU", "Romanian Liga I", "Romania", ["Liga 1 Romania", "SuperLiga Romania"]),
+    ("RUS", "Russian Premier League", "Russia", []),
+    ("IRL", "League of Ireland Premier Division", "Ireland", ["Irish Premier Division"]),
+    ("JPN", "J1 League", "Japan", ["J League", "J-League"]),
+    ("CHN", "Chinese Super League", "China", []),
+    ("BRA", "Brazil Serie A", "Brazil", ["Brasileirao", "Brasileirão Serie A"]),
+    ("ARG", "Argentine Primera Division", "Argentina", ["Liga Profesional", "Argentina Primera"]),
+]
+# Keep the CURRENT season and the previous TWO only. Calendar-year leagues (Mar-Nov seasons) vs split-year leagues.
+CALENDAR_YEAR = {"USA", "NOR", "SWE", "IRL", "JPN", "CHN", "BRA", "ARG"}
+
+
+def season_cutoff(code, now=None):
+    now = now or utcnow()
+    if code in CALENDAR_YEAR:
+        return datetime(now.year - 2, 1, 1, tzinfo=timezone.utc)
+    start_year = now.year if now.month >= 7 else now.year - 1      # split-year season starts ~1 July
+    return datetime(start_year - 2, 7, 1, tzinfo=timezone.utc)
 SEASONS = ["2425", "2526", "2627"]
 
 
@@ -57,15 +92,20 @@ def run(session, fetch=default_fetch, seasons=SEASONS):
             else:
                 report[f"{name} {se}"] = "not available"
         report[name] = f"{got} new matches"
-    code, name, country, fdo, aliases = MLS
-    comp = get_or_create_competition(session, name, country, None, aliases)
-    comp.aliases = aliases; session.commit()
-    try:
-        txt = fetch(f"{BASE}/new/USA.csv")
-        report[name] = f"{load_football_data_csv(session, txt, name, country)['new']} new matches (results only)" if txt else "not available"
-    except Exception as e:
-        session.rollback()
-        report[name] = f"error: {type(e).__name__}: {str(e)[:120]}"
+    for code, name, country, aliases in EXTRA:
+        comp = get_or_create_competition(session, name, country, None, aliases)
+        comp.aliases = aliases; session.commit()
+        cutoff = season_cutoff(code)
+        try:
+            from sqlalchemy import delete
+            from .db import Match
+            session.execute(delete(Match).where(Match.competition_id == comp.id, Match.date < cutoff)); session.commit()
+            txt = fetch(f"{BASE}/new/{code}.csv")
+            report[name] = (f"{load_football_data_csv(session, txt, name, country, min_date=cutoff)['new']} new matches (results only)"
+                            if txt else "not available")
+        except Exception as e:
+            session.rollback()
+            report[name] = f"error: {type(e).__name__}: {str(e)[:120]}"
     from .aliases import apply_aliases
     report["aliases_added"] = apply_aliases(session)
     audit(session, "bootstrap", report)
