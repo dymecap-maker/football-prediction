@@ -37,9 +37,13 @@ def fetch_matches(session, date_from: str, date_to: str, key: str | None = None,
 
 def parse(m):
     refs = m.get("referees") or []
+    sc = m.get("score") or {}
+    ft, ht = sc.get("fullTime") or {}, sc.get("halfTime") or {}
     return {"provider_fixture_id": m["id"], "status": STATUS.get(m["status"], "UNK"),
             "kickoff_utc": datetime.fromisoformat(m["utcDate"].replace("Z", "+00:00")).astimezone(timezone.utc),
             "referee": refs[0]["name"] if refs else None, "competition_code": m["competition"]["code"],
             "competition_name": m["competition"]["name"],
+            "score": {"hg": ft.get("home"), "ag": ft.get("away"), "hg_ht": ht.get("home"), "ag_ht": ht.get("away"),
+                      "duration": sc.get("duration")},
             "home_names": [n for n in (m["homeTeam"].get("name"), m["homeTeam"].get("shortName")) if n],
             "away_names": [n for n in (m["awayTeam"].get("name"), m["awayTeam"].get("shortName")) if n]}
