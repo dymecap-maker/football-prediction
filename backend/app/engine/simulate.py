@@ -17,7 +17,7 @@ G = MAX_GOALS + 1
 def seed_for(home_id, away_id, match_date, model_version, base_seed):
     """Identity-based seed: depends on the match and model, never on fixture source or row id."""
     h = hashlib.sha256(f"{home_id}|{away_id}|{match_date}|{model_version}|{base_seed}".encode()).digest()
-    return int.from_bytes(h[:4], "big")
+    return int.from_bytes(h[:4], "big") & 0x7FFFFFFF  # fits a signed 32-bit DB integer
 
 
 def _sample_scorelines(lam_h, lam_a, rho, rng, mean_matrix_acc):
