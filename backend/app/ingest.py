@@ -61,6 +61,9 @@ def load_football_data_csv(session, text: str, competition_name: str, country=No
     """Parse a football-data.co.uk CSV export. Rows without a final score are skipped (never filled)."""
     comp = get_or_create_competition(session, competition_name, country)
     n_new = n_skip = 0
+    # one query up front instead of one per CSV row (the per-row check was very slow on a remote free database)
+    seen = {(m_d.date(), m_h, m_a) for m_d, m_h, m_a in session.execute(
+        select(Match.date, Match.home_team_id, Match.away_team_id).where(Match.competition_id == comp.id))}
     for row in csv.DictReader(io.StringIO(text.lstrip("\ufeff"))):
         if "HomeTeam" not in row and "Home" in row:      # football-data.co.uk "new" layout (MLS etc.): FT only
             row = {"Date": row.get("Date"), "HomeTeam": row.get("Home"), "AwayTeam": row.get("Away"),
@@ -77,9 +80,9 @@ def load_football_data_csv(session, text: str, competition_name: str, country=No
         if d is None or (min_date is not None and d < min_date):
             n_skip += 1; continue
         h = get_or_create_team(session, row["HomeTeam"], country); a = get_or_create_team(session, row["AwayTeam"], country)
-        if session.scalar(select(Match.id).where(Match.competition_id == comp.id, Match.date == d,
-                                                 Match.home_team_id == h, Match.away_team_id == a)):
+        if (d.date(), h, a) in seen:
             n_skip += 1; continue
+        seen.add((d.date(), h, a))
         session.add(Match(source="football-data", competition_id=comp.id, season=season, date=d,
                           home_team_id=h, away_team_id=a, status="FT", is_friendly=False, hg=hg, ag=ag,
                           hg_ht=_int(row.get("HTHG")), ag_ht=_int(row.get("HTAG")),
