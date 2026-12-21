@@ -443,6 +443,16 @@ def _settled(s):
     return [(p, f, r) for p, f, r in s.execute(q) if not MARKET_BY_KEY[p.market][4]]
 
 
+def _clean(o):
+    """JSON cannot carry NaN/inf: a statistic that cannot be computed yet (too few settled forecasts) becomes null."""
+    import math
+    if isinstance(o, dict): return {k: _clean(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)): return [_clean(v) for v in o]
+    if isinstance(o, np.generic): o = o.item()
+    if isinstance(o, float) and not math.isfinite(o): return None
+    return o
+
+
 def _band(p):
     return f"{int(min(p, 0.9999) * 10) * 10}-{int(min(p, 0.9999) * 10) * 10 + 10}%"
 
@@ -467,7 +477,7 @@ def validation(s=Depends(db)):
         add("PROBABILITY BAND", b, [r for r in rows if _band(r[0].value) == b])
     for v in sorted({r[2].model_version for r in rows}):
         add("MODEL VERSION", v, [r for r in rows if r[2].model_version == v])
-    return out
+    return _clean(out)
 
 
 @app.get("/validation/calibration", dependencies=auth)
@@ -476,15 +486,15 @@ def validation_calibration(category: str | None = None, s=Depends(db)):
     if category:
         rows = [r for r in rows if MARKET_BY_KEY[r[0].market][1] == category]
     if not rows: return []
-    return V.calibration_bins([r[0].value for r in rows], [r[0].actual for r in rows])
+    return _clean(V.calibration_bins([r[0].value for r in rows], [r[0].actual for r in rows]))
 
 
 @app.get("/validation/multiple-testing", dependencies=auth)
 def multiple_testing(s=Depends(db)):
     from .db import ModelVersion
     n = sum(v.n_variants_tested for v in s.scalars(select(ModelVersion))) or 1
-    return [{"variants_tested": n, "bonferroni_p_threshold_at_0_05": V.bonferroni_threshold(0.05, n),
-             "note": "A model change is only accepted as better when its out-of-sample p-value beats this bar."}]
+    return _clean([{"variants_tested": n, "bonferroni_p_threshold_at_0_05": V.bonferroni_threshold(0.05, n),
+             "note": "A model change is only accepted as better when its out-of-sample p-value beats this bar."}])
 
 
 # ---------------- admin (key required) ----------------
